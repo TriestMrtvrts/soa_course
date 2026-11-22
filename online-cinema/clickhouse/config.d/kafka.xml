@@ -1,0 +1,8 @@
+<clickhouse>
+    <!-- librdkafka defaults for all Kafka Engine tables -->
+    <kafka>
+        <auto_offset_reset>earliest</auto_offset_reset>
+    </kafka>
+    <!-- let Materialized Views push into target tables without a user session -->
+    <background_message_broker_schedule_pool_size>8</background_message_broker_schedule_pool_size>
+</clickhouse>

@@ -1,0 +1,216 @@
+# Online Cinema: event streaming + analytics pipeline.
+# Everything comes up with a single `docker compose up`.
+#
+#   Movie events --> Kafka (2 brokers, KRaft, RF=2) --> ClickHouse (Kafka Engine -> MergeTree)
+#                                                            |
+#                      Aggregation Service <------ SELECT ---+
+#                      (schedule + HTTP)  --UPSERT--> PostgreSQL --export--> MinIO (S3)
+#                                                            ^
+#                                               Grafana (ClickHouse datasource)
+
+x-kafka-common: &kafka-common
+  image: confluentinc/cp-kafka:7.7.1
+  environment: &kafka-env
+    KAFKA_PROCESS_ROLES: broker,controller
+    KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093
+    KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+    KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
+    KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+    # cluster-wide defaults so auto-created / tooling topics are also replicated
+    KAFKA_DEFAULT_REPLICATION_FACTOR: 2
+    KAFKA_MIN_INSYNC_REPLICAS: 1
+    KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 2
+    KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 2
+    KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    # must be a valid URL-safe base64 16-byte UUID (22 chars) for `kafka-storage format`
+    CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+  healthcheck:
+    test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+    interval: 5s
+    timeout: 5s
+    retries: 30
+
+services:
+  # ----------------------------------------------------- Kafka cluster (2 brokers, KRaft)
+  kafka-1:
+    <<: *kafka-common
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 1
+      KAFKA_LISTENERS: INTERNAL://kafka-1:9092,CONTROLLER://kafka-1:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:9092
+    volumes: [kafka-1-data:/var/lib/kafka/data]
+
+  kafka-2:
+    <<: *kafka-common
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_LISTENERS: INTERNAL://kafka-2:9092,CONTROLLER://kafka-2:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:9092
+    volumes: [kafka-2-data:/var/lib/kafka/data]
+
+  # topic movie-events: 3 partitions, replication-factor 2, min.insync.replicas 1
+  kafka-init:
+    image: confluentinc/cp-kafka:7.7.1
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        kafka-topics --bootstrap-server kafka-1:9092 --create --if-not-exists \
+          --topic movie-events --partitions 3 --replication-factor 2 \
+          --config min.insync.replicas=1
+        echo "---- topic movie-events:"
+        kafka-topics --bootstrap-server kafka-1:9092 --describe --topic movie-events
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.7.1
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka-1:9092,PLAINTEXT://kafka-2:9092
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+    ports: ["8085:8081"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/subjects"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # ------------------------------------------------------------------- ClickHouse
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      schema-registry: { condition: service_healthy }
+    environment:
+      CLICKHOUSE_DB: cinema
+      CLICKHOUSE_USER: cinema
+      CLICKHOUSE_PASSWORD: cinema
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    volumes:
+      - ./clickhouse/config.d:/etc/clickhouse-server/config.d:ro
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+      - clickhouse-data:/var/lib/clickhouse
+    ports: ["8123:8123", "9000:9000"]
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--user", "cinema", "--password", "cinema", "-q", "SELECT 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # ------------------------------------------------------------------- PostgreSQL
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_DB: analytics, POSTGRES_USER: analytics, POSTGRES_PASSWORD: analytics }
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    ports: ["5444:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U analytics -d analytics"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  postgres-migrations:
+    image: flyway/flyway:10-alpine
+    command: -url=jdbc:postgresql://postgres:5432/analytics -user=analytics -password=analytics -connectRetries=30 migrate
+    volumes: [./aggregation-service/db/migration:/flyway/sql:ro]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # ------------------------------------------------------------------- MinIO (S3)
+  minio:
+    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes: [minio-data:/data]
+    ports: ["9002:9000", "9003:9001"]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # ------------------------------------------------------------------- services
+  producer-service:
+    build: { context: ., dockerfile: producer-service/Dockerfile }
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      schema-registry: { condition: service_healthy }
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka-1:9092,kafka-2:9092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      KAFKA_TOPIC: movie-events
+      GENERATOR_ENABLED: ${GENERATOR_ENABLED:-true}
+      GENERATOR_SESSIONS_PER_MINUTE: ${GENERATOR_SESSIONS_PER_MINUTE:-30}
+    ports: ["8090:8080"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8080/health').status==200 else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  aggregation-service:
+    build: ./aggregation-service
+    depends_on:
+      clickhouse: { condition: service_healthy }
+      postgres-migrations: { condition: service_completed_successfully }
+      minio: { condition: service_healthy }
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 8123
+      CLICKHOUSE_DB: cinema
+      CLICKHOUSE_USER: cinema
+      CLICKHOUSE_PASSWORD: cinema
+      POSTGRES_DSN: postgresql://analytics:analytics@postgres:5432/analytics
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_ACCESS_KEY: minioadmin
+      S3_SECRET_KEY: minioadmin
+      S3_BUCKET: movie-analytics
+      AGG_INTERVAL_SECONDS: ${AGG_INTERVAL_SECONDS:-120}
+      AGG_LOOKBACK_DAYS: ${AGG_LOOKBACK_DAYS:-10}
+      EXPORT_ON_SCHEDULE: ${EXPORT_ON_SCHEDULE:-true}
+    ports: ["8091:8080"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8080/health').status==200 else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # ------------------------------------------------------------------- Grafana
+  grafana:
+    image: grafana/grafana:11.3.0
+    depends_on:
+      clickhouse: { condition: service_healthy }
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:3000/api/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  kafka-1-data:
+  kafka-2-data:
+  clickhouse-data:
+  postgres-data:
+  minio-data:

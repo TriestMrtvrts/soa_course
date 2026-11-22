@@ -1,0 +1,130 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "schemaVersion": 39,
+  "title": "Online Cinema — Analytics",
+  "tags": ["cinema", "analytics"],
+  "time": { "from": "now-30d", "to": "now" },
+  "refresh": "30s",
+  "templating": { "list": [] },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Retention Cohort Heatmap (% of cohort active on day N)",
+      "type": "table",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 0 },
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT cohort_date AS \"Cohort\", round(maxIf(retention_pct, day_number = 0)) AS \"Day 0\", round(maxIf(retention_pct, day_number = 1)) AS \"Day 1\", round(maxIf(retention_pct, day_number = 2)) AS \"Day 2\", round(maxIf(retention_pct, day_number = 3)) AS \"Day 3\", round(maxIf(retention_pct, day_number = 4)) AS \"Day 4\", round(maxIf(retention_pct, day_number = 5)) AS \"Day 5\", round(maxIf(retention_pct, day_number = 6)) AS \"Day 6\", round(maxIf(retention_pct, day_number = 7)) AS \"Day 7\" FROM cinema.agg_cohort_retention FINAL GROUP BY cohort_date ORDER BY cohort_date DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "cellOptions": { "type": "color-background", "mode": "gradient" }, "align": "center" },
+          "unit": "percent",
+          "color": { "mode": "continuous-BlYlRd" },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Cohort" },
+            "properties": [ { "id": "custom.cellOptions", "value": { "type": "auto" } }, { "id": "unit", "value": "string" } ] }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "title": "DAU (unique users per day)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 10 },
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 60 } } },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "editorType": "sql",
+          "format": 2,
+          "queryType": "timeseries",
+          "rawSql": "SELECT toDateTime(event_date) AS time, metric_value AS DAU FROM cinema.agg_daily_metrics FINAL WHERE metric_name = 'dau' ORDER BY event_date"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "View conversion (VIEW_FINISHED / VIEW_STARTED)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 10 },
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "custom": { "drawStyle": "line", "fillOpacity": 20 }, "min": 0, "max": 1 } },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "editorType": "sql",
+          "format": 2,
+          "queryType": "timeseries",
+          "rawSql": "SELECT toDateTime(event_date) AS time, metric_value AS conversion FROM cinema.agg_daily_metrics FINAL WHERE metric_name = 'view_conversion' ORDER BY event_date"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Top movies by views (latest day)",
+      "type": "barchart",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 18 },
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT movie_id, views FROM cinema.agg_top_movies FINAL WHERE event_date = (SELECT max(event_date) FROM cinema.agg_top_movies) ORDER BY rank LIMIT 10"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Events by device (latest day)",
+      "type": "piechart",
+      "gridPos": { "h": 9, "w": 6, "x": 12, "y": 18 },
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT device_type, sum(events) AS events FROM cinema.agg_device_distribution FINAL WHERE event_date = (SELECT max(event_date) FROM cinema.agg_device_distribution) GROUP BY device_type"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Avg watch time of finished views (sec)",
+      "type": "timeseries",
+      "gridPos": { "h": 9, "w": 6, "x": 18, "y": 18 },
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "fillOpacity": 20 } } },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "editorType": "sql",
+          "format": 2,
+          "queryType": "timeseries",
+          "rawSql": "SELECT toDateTime(event_date) AS time, metric_value AS avg_watch_seconds FROM cinema.agg_daily_metrics FINAL WHERE metric_name = 'avg_watch_time_seconds' ORDER BY event_date"
+        }
+      ]
+    }
+  ]
+}

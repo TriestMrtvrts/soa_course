@@ -1,0 +1,41 @@
+{
+  "type": "record",
+  "name": "MovieEvent",
+  "namespace": "cinema.events",
+  "doc": "User action in the online cinema. One record per Kafka message in topic movie-events.",
+  "fields": [
+    { "name": "event_id",   "type": "string", "doc": "UUID, unique id of the event" },
+    { "name": "user_id",    "type": "string", "doc": "User identifier (also the partition key)" },
+    { "name": "movie_id",   "type": "string", "doc": "Movie identifier" },
+    {
+      "name": "event_type",
+      "doc": "What the user did",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": ["VIEW_STARTED", "VIEW_FINISHED", "VIEW_PAUSED", "VIEW_RESUMED", "LIKED", "SEARCHED"]
+      }
+    },
+    {
+      "name": "timestamp",
+      "doc": "Event time (UTC), epoch milliseconds",
+      "type": { "type": "long", "logicalType": "timestamp-millis" }
+    },
+    {
+      "name": "device_type",
+      "doc": "Device the action came from",
+      "type": {
+        "type": "enum",
+        "name": "DeviceType",
+        "symbols": ["MOBILE", "DESKTOP", "TV", "TABLET"]
+      }
+    },
+    { "name": "session_id", "type": "string", "doc": "Viewing session identifier" },
+    {
+      "name": "progress_seconds",
+      "doc": "Watch progress in seconds (for view events); null for LIKED/SEARCHED",
+      "type": ["null", "int"],
+      "default": null
+    }
+  ]
+}
