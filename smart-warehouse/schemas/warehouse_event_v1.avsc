@@ -1,0 +1,47 @@
+{
+  "type": "record",
+  "name": "WarehouseEvent",
+  "namespace": "warehouse.events",
+  "doc": "Envelope for every warehouse operation on topic warehouse-events (schema v1).",
+  "fields": [
+    { "name": "event_id", "type": "string", "doc": "UUID, unique id (idempotency key)" },
+    {
+      "name": "event_type",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": [
+          "PRODUCT_RECEIVED", "PRODUCT_SHIPPED", "PRODUCT_MOVED",
+          "PRODUCT_RESERVED", "PRODUCT_RELEASED", "INVENTORY_COUNTED",
+          "ORDER_CREATED", "ORDER_COMPLETED"
+        ]
+      }
+    },
+    { "name": "event_timestamp", "type": { "type": "long", "logicalType": "timestamp-millis" },
+      "doc": "Logical event time (UTC) used for out-of-order detection" },
+    { "name": "product_id", "type": ["null", "string"], "default": null },
+    { "name": "zone_id", "type": ["null", "string"], "default": null },
+    { "name": "from_zone_id", "type": ["null", "string"], "default": null, "doc": "PRODUCT_MOVED source" },
+    { "name": "to_zone_id", "type": ["null", "string"], "default": null, "doc": "PRODUCT_MOVED target" },
+    { "name": "quantity", "type": ["null", "int"], "default": null },
+    { "name": "counted_quantity", "type": ["null", "int"], "default": null, "doc": "INVENTORY_COUNTED" },
+    { "name": "order_id", "type": ["null", "string"], "default": null },
+    {
+      "name": "items",
+      "doc": "ORDER_CREATED line items",
+      "type": ["null", {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "OrderItem",
+          "fields": [
+            { "name": "product_id", "type": "string" },
+            { "name": "zone_id", "type": "string" },
+            { "name": "quantity", "type": "int" }
+          ]
+        }
+      }],
+      "default": null
+    }
+  ]
+}

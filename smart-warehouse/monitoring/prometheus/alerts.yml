@@ -1,0 +1,29 @@
+groups:
+  - name: warehouse-consumer
+    rules:
+      - alert: HighConsumerLag
+        expr: max(consumer_lag) > 100
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Consumer lag is high"
+          description: "max consumer_lag {{ $value }} > 100 for 30s (consumer behind or stopped)."
+
+      - alert: CassandraWriteErrors
+        expr: increase(cassandra_write_errors_total[1m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Cassandra write errors"
+          description: "{{ $value }} Cassandra write errors in the last minute."
+
+      - alert: ConsumerDown
+        expr: up{job="warehouse-consumer"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Consumer /metrics is not scrapeable"
+          description: "Prometheus cannot scrape the consumer for 30s."
